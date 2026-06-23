@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
 const STORAGE_KEY = 'react-text-editor-content'
 
-function getPlainText(html) {
+type FormatCommand = 'bold' | 'italic' | 'underline'
+
+function getPlainText(html: string): string {
   const element = document.createElement('div')
   element.innerHTML = html
   return element.textContent ?? ''
 }
 
 function TextEditor() {
-  const editorRef = useRef(null)
+  const editorRef = useRef<HTMLDivElement>(null)
   const [content, setContent] = useState('')
 
   useEffect(() => {
@@ -34,22 +36,22 @@ function TextEditor() {
     }
   }
 
-  function applyFormat(command) {
+  function applyFormat(command: FormatCommand) {
     editorRef.current?.focus()
-    document.execCommand(command, false, null)
+    document.execCommand(command, false, undefined)
     syncContent()
   }
 
-  function keepSelection(event) {
+  function keepSelection(event: MouseEvent<HTMLButtonElement>) {
     event.preventDefault()
   }
 
-  function handleKeyDown(event) {
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!(event.ctrlKey || event.metaKey)) {
       return
     }
 
-    const shortcuts = {
+    const shortcuts: Record<string, FormatCommand> = {
       b: 'bold',
       i: 'italic',
       u: 'underline',
