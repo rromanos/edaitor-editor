@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { rephraseText } from '../api/rephrase'
 import RephraseModal from './RephraseModal'
+import RephraseReviewOverlay from './RephraseReviewOverlay'
 
 const STORAGE_KEY = 'react-text-editor-content'
 
@@ -89,7 +90,6 @@ function TextEditor() {
     function openRephraseModal() {
         syncContent()
         setRephraseError(null)
-        setPendingRephrasedText(null)
         setShowRephraseModal(true)
     }
 
@@ -100,7 +100,6 @@ function TextEditor() {
 
         setShowRephraseModal(false)
         setRephraseError(null)
-        setPendingRephrasedText(null)
     }
 
     async function handleRephraseSubmit(instruction: string) {
@@ -109,8 +108,9 @@ function TextEditor() {
 
         try {
             const rephrasedText = await rephraseText(plainText, instruction)
-            // Don't apply yet — show the diff view first so the user can review it.
+            // Hand off to the full-screen review overlay instead of applying directly.
             setPendingRephrasedText(rephrasedText)
+            setShowRephraseModal(false)
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Something went wrong while rephrasing.'
             setRephraseError(message)
@@ -126,13 +126,13 @@ function TextEditor() {
 
         setEditorText(pendingRephrasedText)
         setPendingRephrasedText(null)
-        setShowRephraseModal(false)
     }
 
     function handleDiscardRephrase() {
-        // Back to the instruction step so the user can try a different prompt.
+        // Back to the instruction modal so the user can try a different prompt.
         setPendingRephrasedText(null)
         setRephraseError(null)
+        setShowRephraseModal(true)
     }
 
     return (
@@ -211,10 +211,15 @@ function TextEditor() {
                 text={plainText}
                 isSubmitting={isRephrasing}
                 error={rephraseError}
-                paraphrasedText={pendingRephrasedText}
-                groqApiKey={GROQ_API_KEY}
                 onClose={closeRephraseModal}
                 onSubmit={handleRephraseSubmit}
+            />
+
+            <RephraseReviewOverlay
+                show={pendingRephrasedText !== null}
+                originalText={plainText}
+                paraphrasedText={pendingRephrasedText ?? ''}
+                groqApiKey={GROQ_API_KEY}
                 onAccept={handleAcceptRephrase}
                 onDiscard={handleDiscardRephrase}
             />
