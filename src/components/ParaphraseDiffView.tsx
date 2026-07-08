@@ -1,24 +1,39 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { analyzeChanges } from './groqDiffService'
 
-
-interface WordChange {
-    original: string;
-    replacement: string;
-    difference: number; // 0 (near-identical meaning) - 100 (substantially different meaning)
+interface Substitution {
+    original: string
+    replacement: string
+    difference: number // 0 (near-identical meaning) - 100 (substantially different meaning)
 }
 
-type ChangeField = 'original' | 'replacement'
+interface ParagraphAnalysis {
+    substitutions: Substitution[]
+    keptKeyTerms: string[] // important words unchanged between original and paraphrase
+    addedKeyTerms: string[] // important words newly introduced in the paraphrase
+    removedKeyTerms: string[] // important words dropped from the original, not replaced
+}
+
+
+type Side = 'original' | 'paraphrased'
+type SegmentKind = 'plain' | 'substitution' | 'kept' | 'added' | 'removed'
 
 interface TextSegment {
     text: string
-    difference: number | null
+    kind: SegmentKind
+    difference?: number
+}
+
+interface PhraseEntry {
+    phrase: string
+    kind: SegmentKind
+    difference?: number
 }
 
 interface ColoredTextProps {
     text: string
-    changes: WordChange[]
-    field: ChangeField
+    analysis: ParagraphAnalysis
+    side: Side
 }
 
 interface ParaphraseDiffViewProps {
@@ -29,10 +44,18 @@ interface ParaphraseDiffViewProps {
 
 type ParagraphStatus = 'loading' | 'ready' | 'error'
 
+const EMPTY_ANALYSIS: ParagraphAnalysis = {
+    substitutions: [],
+    keptKeyTerms: [],
+    addedKeyTerms: [],
+    removedKeyTerms: [],
+}
+
 function escapeRegExp(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+// Blue (#6fa8dcff, least change) -> Red (#e06666ff, most change)
 function diffToColor(percentage: number): string {
     const p = Math.max(0, Math.min(100, percentage)) / 100
     const blue: [number, number, number] = [0xa4, 0xc2, 0xf4] // #a4c2f4
@@ -41,39 +64,86 @@ function diffToColor(percentage: number): string {
     return `rgb(${rgb.join(',')})`
 }
 
-function buildSegments(text: string, changes: WordChange[], field: ChangeField): TextSegment[] {
-    const phrases = changes
-        .map((c) => c[field])
-        .filter(Boolean)
-        .sort((a, b) => b.length - a.length)
+function buildPhraseEntries(analysis: ParagraphAnalysis, side: Side): PhraseEntry[] {
+    const entries: PhraseEntry[] = []
 
-    if (phrases.length === 0) return [{ text, difference: null }]
+    analysis.substitutions.forEach((s) => {
+        const phrase = side === 'original' ? s.original : s.replacement
+        if (phrase) entries.push({ phrase, kind: 'substitution', difference: s.difference })
+    })
 
-    const pattern = new RegExp(`(${phrases.map(escapeRegExp).join('|')})`, 'gi')
+    analysis.keptKeyTerms.forEach((term) => {
+        if (term) entries.push({ phrase: term, kind: 'kept' })
+    })
+
+    if (side === 'paraphrased') {
+        analysis.addedKeyTerms.forEach((term) => {
+            if (term) entries.push({ phrase: term, kind: 'added' })
+        })
+    }
+
+    if (side === 'original') {
+        analysis.removedKeyTerms.forEach((term) => {
+            if (term) entries.push({ phrase: term, kind: 'removed' })
+        })
+    }
+
+    return entries
+}
+
+function buildSegments(text: string, analysis: ParagraphAnalysis, side: Side): TextSegment[] {
+    const entries = buildPhraseEntries(analysis, side).sort((a, b) => b.phrase.length - a.phrase.length)
+
+    if (entries.length === 0) return [{ text, kind: 'plain' }]
+
+    const pattern = new RegExp(`(${entries.map((e) => escapeRegExp(e.phrase)).join('|')})`, 'gi')
     return text.split(pattern).map((segment) => {
-        const match = changes.find((c) => c[field]?.toLowerCase() === segment.toLowerCase())
-        return { text: segment, difference: match ? match.difference : null }
+        const match = entries.find((e) => e.phrase.toLowerCase() === segment.toLowerCase())
+        if (!match) return { text: segment, kind: 'plain' }
+        return { text: segment, kind: match.kind, difference: match.difference }
     })
 }
 
-function ColoredText({ text, changes, field }: ColoredTextProps) {
-    const segments = useMemo(() => buildSegments(text, changes, field), [text, changes, field])
+function ColoredText({ text, analysis, side }: ColoredTextProps) {
+    const segments = useMemo(() => buildSegments(text, analysis, side), [text, analysis, side])
+
     return (
         <span>
-            {segments.map((seg, i) =>
-                seg.difference !== null ? (
-                    <span
-                        key={i}
-                        className="px-1"
-                        style={{ backgroundColor: diffToColor(seg.difference), color: '#000' }}
-                        title={`${seg.difference}% semantic difference`}
-                    >
-                        {seg.text}
-                    </span>
-                ) : (
-                    <span key={i}>{seg.text}</span>
-                )
-            )}
+            {segments.map((seg, i) => {
+                switch (seg.kind) {
+                    case 'substitution':
+                        return (
+                            <span
+                                key={i}
+                                className="px-1"
+                                style={{ backgroundColor: diffToColor(seg.difference ?? 0), color: '#000' }}
+                                title={`${seg.difference}% semantic difference`}
+                            >
+                                {seg.text}
+                            </span>
+                        )
+                    case 'kept':
+                        return (
+                            <span key={i} className="fst-italic text-decoration-underline" title="Key term kept unchanged">
+                                {seg.text}
+                            </span>
+                        )
+                    case 'added':
+                        return (
+                            <strong key={i} title="Key term added">
+                                {seg.text}
+                            </strong>
+                        )
+                    case 'removed':
+                        return (
+                            <span key={i} className="text-decoration-line-through" title="Key term removed">
+                                {seg.text}
+                            </span>
+                        )
+                    default:
+                        return <span key={i}>{seg.text}</span>
+                }
+            })}
         </span>
     )
 }
@@ -94,7 +164,7 @@ export default function ParaphraseDiffView({
 
     const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
     const [hoveredTop, setHoveredTop] = useState(0)
-    const [changesByIndex, setChangesByIndex] = useState<Record<number, WordChange[]>>({})
+    const [analysisByIndex, setAnalysisByIndex] = useState<Record<number, ParagraphAnalysis>>({})
     const [statusByIndex, setStatusByIndex] = useState<Record<number, ParagraphStatus>>({})
 
     const paragraphRefs = useRef<Record<number, HTMLParagraphElement | null>>({})
@@ -108,13 +178,13 @@ export default function ParaphraseDiffView({
             initialStatus[idx] = 'loading'
         })
         setStatusByIndex(initialStatus)
-        setChangesByIndex({})
+        setAnalysisByIndex({})
 
         paraphrasedParagraphs.forEach((para, idx) => {
             analyzeChanges(originalParagraphs[idx] || '', para, groqApiKey)
-                .then((changes) => {
+                .then((analysis) => {
                     if (cancelled) return
-                    setChangesByIndex((prev) => ({ ...prev, [idx]: changes }))
+                    setAnalysisByIndex((prev) => ({ ...prev, [idx]: analysis }))
                     setStatusByIndex((prev) => ({ ...prev, [idx]: 'ready' }))
                 })
                 .catch((err) => {
@@ -133,8 +203,8 @@ export default function ParaphraseDiffView({
     const retryParagraph = (idx: number) => {
         setStatusByIndex((prev) => ({ ...prev, [idx]: 'loading' }))
         analyzeChanges(originalParagraphs[idx] || '', paraphrasedParagraphs[idx] || '', groqApiKey)
-            .then((changes) => {
-                setChangesByIndex((prev) => ({ ...prev, [idx]: changes }))
+            .then((analysis) => {
+                setAnalysisByIndex((prev) => ({ ...prev, [idx]: analysis }))
                 setStatusByIndex((prev) => ({ ...prev, [idx]: 'ready' }))
             })
             .catch((err) => {
@@ -145,9 +215,6 @@ export default function ParaphraseDiffView({
 
     const handleMouseEnter = useCallback((idx: number) => {
         const node = paragraphRefs.current[idx]
-        // offsetTop is relative to the nearest positioned ancestor, which is the
-        // outer container below (position: relative) — so this lines the original
-        // panel up with the top of whichever paragraph triggered the hover.
         setHoveredTop(node?.offsetTop ?? 0)
         setHoveredIndex(idx)
     }, [])
@@ -157,15 +224,14 @@ export default function ParaphraseDiffView({
     }, [])
 
     const hoveredOriginal = hoveredIndex !== null ? originalParagraphs[hoveredIndex] || '' : null
-    const hoveredChanges = hoveredIndex !== null ? changesByIndex[hoveredIndex] || [] : []
+    const hoveredAnalysis = hoveredIndex !== null ? analysisByIndex[hoveredIndex] || EMPTY_ANALYSIS : EMPTY_ANALYSIS
 
     return (
         <div className="container-fluid py-4">
             <p className="text-muted small mb-2">
-                Hover over a paragraph to see its original version. Word color shows how different a
-                replacement is in meaning:
+                Hover over a paragraph to see its original version.
             </p>
-            <div className="d-flex align-items-center gap-2 mb-4 small">
+            <div className="d-flex flex-wrap align-items-center gap-2 mb-4 small">
                 <span className="px-2 py-1" style={{ backgroundColor: diffToColor(0), color: '#000' }}>
                     close synonym
                 </span>
@@ -175,6 +241,9 @@ export default function ParaphraseDiffView({
                 <span className="px-2 py-1" style={{ backgroundColor: diffToColor(100), color: '#000' }}>
                     very different
                 </span>
+                <span className="fst-italic text-decoration-underline">key term kept</span>
+                <strong>key term added</strong>
+                <span className="text-decoration-line-through">key term removed</span>
             </div>
 
             {/* position: relative makes this the offsetParent for both columns' children,
@@ -183,7 +252,7 @@ export default function ParaphraseDiffView({
                 {/* Original text — 1/3 width, floats to match the hovered paragraph's height */}
                 <div style={{ flex: '0 0 33.333%', position: 'relative' }}>
                     <div
-                        className="border rounded p-3 bg-body-tertiary shadow-sm"
+                        className="border p-3 bg-body-tertiary shadow-sm"
                         style={{
                             position: 'absolute',
                             top: `${hoveredTop}px`,
@@ -195,7 +264,7 @@ export default function ParaphraseDiffView({
                     >
                         <div className="text-muted small mb-2 text-uppercase">Original</div>
                         {hoveredOriginal !== null ? (
-                            <ColoredText text={hoveredOriginal} changes={hoveredChanges} field="original" />
+                            <ColoredText text={hoveredOriginal} analysis={hoveredAnalysis} side="original" />
                         ) : (
                             <span className="text-muted small fst-italic">Hover a paragraph to compare.</span>
                         )}
@@ -205,7 +274,7 @@ export default function ParaphraseDiffView({
                 {/* Paraphrased text — 2/3 width, continuous flow, no per-paragraph borders */}
                 <div style={{ flex: '0 0 66.666%' }}>
                     {paraphrasedParagraphs.map((para, idx) => {
-                        const changes = changesByIndex[idx] || []
+                        const analysis = analysisByIndex[idx] || EMPTY_ANALYSIS
                         const status = statusByIndex[idx] ?? 'loading'
                         const isHovered = hoveredIndex === idx
 
@@ -217,7 +286,7 @@ export default function ParaphraseDiffView({
                                 }}
                                 onMouseEnter={() => handleMouseEnter(idx)}
                                 onMouseLeave={() => handleMouseLeave(idx)}
-                                className={`mb-3 p-2 rounded ${isHovered ? 'bg-light' : ''}`}
+                                className={`mb-3 p-2 ${isHovered ? 'bg-light' : ''}`}
                                 style={{ transition: 'background-color 0.15s ease' }}
                             >
                                 {status === 'loading' && (
@@ -236,7 +305,7 @@ export default function ParaphraseDiffView({
                                         Retry analysis
                                     </button>
                                 )}
-                                <ColoredText text={para} changes={changes} field="replacement" />
+                                <ColoredText text={para} analysis={analysis} side="paraphrased" />
                             </p>
                         )
                     })}
