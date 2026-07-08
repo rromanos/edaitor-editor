@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { analyzeChanges } from './groqDiffService';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { analyzeChanges } from './groqDiffService'
+
 
 interface WordChange {
     original: string;
@@ -7,55 +8,57 @@ interface WordChange {
     difference: number; // 0 (near-identical meaning) - 100 (substantially different meaning)
 }
 
-type ChangeField = 'original' | 'replacement';
+type ChangeField = 'original' | 'replacement'
 
 interface TextSegment {
-    text: string;
-    difference: number | null;
+    text: string
+    difference: number | null
 }
 
 interface ColoredTextProps {
-    text: string;
-    changes: WordChange[];
-    field: ChangeField;
+    text: string
+    changes: WordChange[]
+    field: ChangeField
 }
 
 interface ParaphraseDiffViewProps {
-    originalText: string;
-    paraphrasedText: string;
-    groqApiKey: string;
+    originalText: string
+    paraphrasedText: string
+    groqApiKey: string
 }
 
+type ParagraphStatus = 'loading' | 'ready' | 'error'
+
 function escapeRegExp(str: string): string {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 // Blue (close) -> Red (far), driven entirely by the Groq-assigned difference score
 function diffToColor(percentage: number): string {
-    const p = Math.max(0, Math.min(100, percentage)) / 100;
-    const blue: [number, number, number] = [13, 110, 253]; // bootstrap primary
-    const red: [number, number, number] = [220, 53, 69]; // bootstrap danger
-    const rgb = blue.map((b, i) => Math.round(b + (red[i] - b) * p));
-    return `rgb(${rgb.join(',')})`;
+    const p = Math.max(0, Math.min(100, percentage)) / 100
+    const blue: [number, number, number] = [13, 110, 253] // bootstrap primary
+    const red: [number, number, number] = [220, 53, 69] // bootstrap danger
+    const rgb = blue.map((b, i) => Math.round(b + (red[i] - b) * p))
+    return `rgb(${rgb.join(',')})`
 }
 
 function buildSegments(text: string, changes: WordChange[], field: ChangeField): TextSegment[] {
     const phrases = changes
         .map((c) => c[field])
         .filter(Boolean)
-        .sort((a, b) => b.length - a.length);
+        .sort((a, b) => b.length - a.length)
 
-    if (phrases.length === 0) return [{ text, difference: null }];
+    if (phrases.length === 0) return [{ text, difference: null }]
 
-    const pattern = new RegExp(`(${phrases.map(escapeRegExp).join('|')})`, 'gi');
+    const pattern = new RegExp(`(${phrases.map(escapeRegExp).join('|')})`, 'gi')
     return text.split(pattern).map((segment) => {
-        const match = changes.find((c) => c[field]?.toLowerCase() === segment.toLowerCase());
-        return { text: segment, difference: match ? match.difference : null };
-    });
+        const match = changes.find((c) => c[field]?.toLowerCase() === segment.toLowerCase())
+        return { text: segment, difference: match ? match.difference : null }
+    })
 }
 
 function ColoredText({ text, changes, field }: ColoredTextProps) {
-    const segments = useMemo(() => buildSegments(text, changes, field), [text, changes, field]);
+    const segments = useMemo(() => buildSegments(text, changes, field), [text, changes, field])
     return (
         <span>
             {segments.map((seg, i) =>
@@ -73,7 +76,7 @@ function ColoredText({ text, changes, field }: ColoredTextProps) {
                 )
             )}
         </span>
-    );
+    )
 }
 
 export default function ParaphraseDiffView({
@@ -84,49 +87,83 @@ export default function ParaphraseDiffView({
     const originalParagraphs = useMemo(
         () => originalText.split(/\n\s*\n/).filter(Boolean),
         [originalText]
-    );
+    )
     const paraphrasedParagraphs = useMemo(
         () => paraphrasedText.split(/\n\s*\n/).filter(Boolean),
         [paraphrasedText]
-    );
+    )
 
-    const [focusedIndex, setFocusedIndex] = useState<number>(0);
-    const [changesByIndex, setChangesByIndex] = useState<Record<number, WordChange[]>>({});
-    const [loadingIndex, setLoadingIndex] = useState<number | null>(null);
-    const [errorIndex, setErrorIndex] = useState<number | null>(null);
+    const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
+    const [hoveredTop, setHoveredTop] = useState(0)
+    const [changesByIndex, setChangesByIndex] = useState<Record<number, WordChange[]>>({})
+    const [statusByIndex, setStatusByIndex] = useState<Record<number, ParagraphStatus>>({})
 
-    const loadChanges = useCallback(
-        async (idx: number) => {
-            if (changesByIndex[idx] || idx === loadingIndex) return;
-            setLoadingIndex(idx);
-            setErrorIndex(null);
-            try {
-                const changes = await analyzeChanges(
-                    originalParagraphs[idx] || '',
-                    paraphrasedParagraphs[idx] || '',
-                    groqApiKey
-                );
-                setChangesByIndex((prev) => ({ ...prev, [idx]: changes }));
-            } catch (err) {
-                console.error(err);
-                setErrorIndex(idx);
-            } finally {
-                setLoadingIndex(null);
-            }
-        },
-        [changesByIndex, loadingIndex, originalParagraphs, paraphrasedParagraphs, groqApiKey]
-    );
+    const paragraphRefs = useRef<Record<number, HTMLParagraphElement | null>>({})
 
+    // Fire every paragraph's analysis request up front, in parallel.
     useEffect(() => {
-        loadChanges(focusedIndex);
+        let cancelled = false
+
+        const initialStatus: Record<number, ParagraphStatus> = {}
+        paraphrasedParagraphs.forEach((_, idx) => {
+            initialStatus[idx] = 'loading'
+        })
+        setStatusByIndex(initialStatus)
+        setChangesByIndex({})
+
+        paraphrasedParagraphs.forEach((para, idx) => {
+            analyzeChanges(originalParagraphs[idx] || '', para, groqApiKey)
+                .then((changes) => {
+                    if (cancelled) return
+                    setChangesByIndex((prev) => ({ ...prev, [idx]: changes }))
+                    setStatusByIndex((prev) => ({ ...prev, [idx]: 'ready' }))
+                })
+                .catch((err) => {
+                    if (cancelled) return
+                    console.error(`Failed to analyze paragraph ${idx}:`, err)
+                    setStatusByIndex((prev) => ({ ...prev, [idx]: 'error' }))
+                })
+        })
+
+        return () => {
+            cancelled = true
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [focusedIndex]);
+    }, [originalText, paraphrasedText, groqApiKey])
+
+    const retryParagraph = (idx: number) => {
+        setStatusByIndex((prev) => ({ ...prev, [idx]: 'loading' }))
+        analyzeChanges(originalParagraphs[idx] || '', paraphrasedParagraphs[idx] || '', groqApiKey)
+            .then((changes) => {
+                setChangesByIndex((prev) => ({ ...prev, [idx]: changes }))
+                setStatusByIndex((prev) => ({ ...prev, [idx]: 'ready' }))
+            })
+            .catch((err) => {
+                console.error(`Retry failed for paragraph ${idx}:`, err)
+                setStatusByIndex((prev) => ({ ...prev, [idx]: 'error' }))
+            })
+    }
+
+    const handleMouseEnter = useCallback((idx: number) => {
+        const node = paragraphRefs.current[idx]
+        // offsetTop is relative to the nearest positioned ancestor, which is the
+        // outer container below (position: relative) — so this lines the original
+        // panel up with the top of whichever paragraph triggered the hover.
+        setHoveredTop(node?.offsetTop ?? 0)
+        setHoveredIndex(idx)
+    }, [])
+
+    const handleMouseLeave = useCallback((idx: number) => {
+        setHoveredIndex((prev) => (prev === idx ? null : prev))
+    }, [])
+
+    const hoveredOriginal = hoveredIndex !== null ? originalParagraphs[hoveredIndex] || '' : null
+    const hoveredChanges = hoveredIndex !== null ? changesByIndex[hoveredIndex] || [] : []
 
     return (
-        <div className="container py-4">
-            <h4 className="mb-1">Review changes</h4>
+        <div className="container-fluid py-4">
             <p className="text-muted small mb-2">
-                Click a paragraph to compare it with the original. Word color shows how different the
+                Hover over a paragraph to see its original version. Word color shows how different a
                 replacement is in meaning:
             </p>
             <div className="d-flex align-items-center gap-2 mb-4 small">
@@ -141,66 +178,71 @@ export default function ParaphraseDiffView({
                 </span>
             </div>
 
-            {paraphrasedParagraphs.map((para, idx) => {
-                const isFocused = idx === focusedIndex;
-                const original = originalParagraphs[idx] || '';
-                const changes = changesByIndex[idx] || [];
-                const isLoading = loadingIndex === idx;
-                const hasError = errorIndex === idx;
-
-                return (
-                    <div key={idx} className="row mb-3 g-3">
-                        <div className="col-md-6">
-                            {isFocused ? (
-                                <div className="card border-secondary-subtle h-100">
-                                    <div className="card-header bg-light small text-muted">Original</div>
-                                    <div className="card-body">
-                                        {isLoading && <span className="text-muted small">Analyzing changes…</span>}
-                                        {hasError && (
-                                            <span className="text-danger small">Couldn't load analysis. Click to retry.</span>
-                                        )}
-                                        {!isLoading && !hasError && (
-                                            <ColoredText text={original} changes={changes} field="original" />
-                                        )}
-                                    </div>
-                                </div>
-                            ) : (
-                                <button
-                                    type="button"
-                                    onClick={() => setFocusedIndex(idx)}
-                                    className="btn btn-light border h-100 w-100 text-muted small d-flex align-items-center justify-content-center"
-                                >
-                                    Click paragraph {idx + 1} to view original
-                                </button>
-                            )}
-                        </div>
-
-                        <div className="col-md-6">
-                            <div
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => setFocusedIndex(idx)}
-                                onKeyDown={(e) => e.key === 'Enter' && setFocusedIndex(idx)}
-                                className={`card h-100 ${isFocused ? 'border-primary shadow-sm' : ''}`}
-                            >
-                                <div className="card-header d-flex justify-content-between align-items-center small">
-                                    <span className="text-muted">Paragraph {idx + 1}</span>
-                                    {isFocused && <span className="badge bg-primary">Comparing</span>}
-                                </div>
-                                <div className="card-body">
-                                    {isFocused && isLoading && <span className="text-muted small">Analyzing changes…</span>}
-                                    {isFocused && hasError && (
-                                        <span className="text-danger small">Couldn't load analysis. Click to retry.</span>
-                                    )}
-                                    {(!isFocused || (!isLoading && !hasError)) && (
-                                        <ColoredText text={para} changes={changes} field="replacement" />
-                                    )}
-                                </div>
-                            </div>
-                        </div>
+            {/* position: relative makes this the offsetParent for both columns' children,
+          so the floating original panel's `top` lines up with the hovered paragraph. */}
+            <div style={{ position: 'relative', display: 'flex', gap: '1.5rem' }}>
+                {/* Original text — 1/3 width, floats to match the hovered paragraph's height */}
+                <div style={{ flex: '0 0 33.333%', position: 'relative' }}>
+                    <div
+                        className="border rounded p-3 bg-body-tertiary shadow-sm"
+                        style={{
+                            position: 'absolute',
+                            top: `${hoveredTop}px`,
+                            left: 0,
+                            right: 0,
+                            transition: 'top 0.15s ease, opacity 0.15s ease',
+                            opacity: hoveredOriginal !== null ? 1 : 0.5,
+                        }}
+                    >
+                        <div className="text-muted small mb-2 text-uppercase">Original</div>
+                        {hoveredOriginal !== null ? (
+                            <ColoredText text={hoveredOriginal} changes={hoveredChanges} field="original" />
+                        ) : (
+                            <span className="text-muted small fst-italic">Hover a paragraph to compare.</span>
+                        )}
                     </div>
-                );
-            })}
+                </div>
+
+                {/* Paraphrased text — 2/3 width, continuous flow, no per-paragraph borders */}
+                <div style={{ flex: '0 0 66.666%' }}>
+                    {paraphrasedParagraphs.map((para, idx) => {
+                        const changes = changesByIndex[idx] || []
+                        const status = statusByIndex[idx] ?? 'loading'
+                        const isHovered = hoveredIndex === idx
+
+                        return (
+                            <p
+                                key={idx}
+                                ref={(node) => {
+                                    paragraphRefs.current[idx] = node
+                                }}
+                                onMouseEnter={() => handleMouseEnter(idx)}
+                                onMouseLeave={() => handleMouseLeave(idx)}
+                                className={`mb-3 p-2 rounded ${isHovered ? 'bg-light' : ''}`}
+                                style={{ transition: 'background-color 0.15s ease' }}
+                            >
+                                {status === 'loading' && (
+                                    <span
+                                        className="spinner-border spinner-border-sm text-secondary me-2"
+                                        role="status"
+                                        aria-hidden="true"
+                                    />
+                                )}
+                                {status === 'error' && (
+                                    <button
+                                        type="button"
+                                        className="btn btn-sm btn-outline-danger me-2"
+                                        onClick={() => retryParagraph(idx)}
+                                    >
+                                        Retry analysis
+                                    </button>
+                                )}
+                                <ColoredText text={para} changes={changes} field="replacement" />
+                            </p>
+                        )
+                    })}
+                </div>
+            </div>
         </div>
-    );
+    )
 }
