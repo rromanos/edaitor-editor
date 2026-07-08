@@ -33,11 +33,10 @@ function escapeRegExp(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// Blue (close) -> Red (far), driven entirely by the Groq-assigned difference score
 function diffToColor(percentage: number): string {
     const p = Math.max(0, Math.min(100, percentage)) / 100
-    const blue: [number, number, number] = [13, 110, 253] // bootstrap primary
-    const red: [number, number, number] = [220, 53, 69] // bootstrap danger
+    const blue: [number, number, number] = [0xa4, 0xc2, 0xf4] // #a4c2f4
+    const red: [number, number, number] = [0xea, 0x99, 0x99] // #ea9999
     const rgb = blue.map((b, i) => Math.round(b + (red[i] - b) * p))
     return `rgb(${rgb.join(',')})`
 }
@@ -65,8 +64,8 @@ function ColoredText({ text, changes, field }: ColoredTextProps) {
                 seg.difference !== null ? (
                     <span
                         key={i}
-                        className="rounded px-1"
-                        style={{ backgroundColor: diffToColor(seg.difference), color: '#fff' }}
+                        className="px-1"
+                        style={{ backgroundColor: diffToColor(seg.difference), color: '#000' }}
                         title={`${seg.difference}% semantic difference`}
                     >
                         {seg.text}
@@ -167,13 +166,13 @@ export default function ParaphraseDiffView({
                 replacement is in meaning:
             </p>
             <div className="d-flex align-items-center gap-2 mb-4 small">
-                <span className="rounded px-2 py-1" style={{ backgroundColor: diffToColor(0), color: '#fff' }}>
+                <span className="px-2 py-1" style={{ backgroundColor: diffToColor(0), color: '#000' }}>
                     close synonym
                 </span>
-                <span className="rounded px-2 py-1" style={{ backgroundColor: diffToColor(50), color: '#fff' }}>
+                <span className="px-2 py-1" style={{ backgroundColor: diffToColor(50), color: '#000' }}>
                     shifted nuance
                 </span>
-                <span className="rounded px-2 py-1" style={{ backgroundColor: diffToColor(100), color: '#fff' }}>
+                <span className="px-2 py-1" style={{ backgroundColor: diffToColor(100), color: '#000' }}>
                     very different
                 </span>
             </div>
